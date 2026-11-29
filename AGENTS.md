@@ -16,8 +16,10 @@ universe, data-feed, or runtime behavior.
 
 ## Runtime boundaries
 
-- `Engine/DataFeeds/ClickHouseDataProvider.cs` bulk-loads daily equity bars from ClickHouse and serves
-  them through LEAN's data-feed path. It does not decide universe membership.
+- `Engine/DataFeeds/ClickHouseDataProvider.cs` bulk-loads raw (as traded) daily equity bars from
+  Sharadar `daily_prices` and factor files from Sharadar `actions`, and serves them through LEAN's
+  data-feed path. `Engine/DataFeeds/ClickHouseMapFileProvider.cs` builds map files from Sharadar
+  `tickers`. Neither decides universe membership.
 - `Common/Data/UniverseSelection/ClickHouseUniverseSelectionProvider` supplies universe inputs.
 - ClickHouse credentials and database selection come from runtime configuration. Never commit them.
 - Strategy JSON and parameters must conform to the published SigmaRail Spec contract. If a behavior
@@ -28,6 +30,10 @@ universe, data-feed, or runtime behavior.
 Keep this list current when changing LEAN behavior:
 
 - `Engine/DataFeeds/ClickHouseDataProvider.cs`
+- `Engine/DataFeeds/ClickHouseCorporateActions.cs`
+- `Engine/DataFeeds/ClickHouseMapFileProvider.cs`
+- `Engine/DataFeeds/ClickHouseHttp.cs`
+- `Tests/Engine/DataFeeds/ClickHouseCorporateActionsTests.cs`
 - `Common/Data/UniverseSelection/ClickHouseDataProvider.cs`
 - `Common/Data/UniverseSelection/ClickHouseDollarVolumeUniverseSelectionModel.cs`
 - `Common/Data/UniverseSelection/ClickHouseSectorUniverseSelectionModel.cs`

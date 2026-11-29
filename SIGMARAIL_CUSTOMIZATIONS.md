@@ -20,7 +20,8 @@ Feature work can use short-lived branches off **`SigmaRail/master`**; integrate 
 
 ### What `SigmaRail/master` contains (summary)
 
-- **`Engine/DataFeeds/ClickHouseDataProvider.cs`** — equity daily zip materialization via ClickHouse HTTP; used with **`CompositeDataProvider`**.
+- **`Engine/DataFeeds/ClickHouseDataProvider.cs`** — raw (as traded) equity daily zips from `daily_prices` and factor files from Sharadar `actions` via ClickHouse HTTP; used with **`CompositeDataProvider`**. See `ClickHouseDataProvider.md`.
+- **`Engine/DataFeeds/ClickHouseMapFileProvider.cs`** — map files from Sharadar `tickers` (set `map-file-provider`).
 - **`Common/Data/UniverseSelection/ClickHouse*.cs`** — universe screening over ClickHouse (separate from the engine feed provider).
 - **`Launcher/Program.cs`** — applies job parameters to `clickhouse-*` config after a job exists; may switch to **`CompositeDataProvider`** when `composite-data-providers` is set (see comment in file re: dotted config keys).
 - **`Launcher/config.json`** — default **`CompositeDataProvider`** listing **`DefaultDataProvider`** + **`ClickHouseDataProvider`**.
