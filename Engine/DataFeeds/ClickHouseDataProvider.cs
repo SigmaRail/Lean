@@ -18,53 +18,56 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
-using System.IO.Compression;
-using System.Net.Http;
+using System.Linq;
 using System.Text;
-using Newtonsoft.Json;
 using QuantConnect.Configuration;
-using QuantConnect.Interfaces;
 using QuantConnect.Logging;
 using QuantConnect.Util;
 
 namespace QuantConnect.Lean.Engine.DataFeeds
 {
     /// <summary>
-    /// IDataProvider that serves LEAN equity daily bars from ClickHouse.
+    /// IDataProvider that serves LEAN US equity daily bars and factor files from ClickHouse.
     ///
-    /// Bulk <see cref="PreHydrate"/> loads many tickers from <c>daily_metrics</c>
-    /// in large <c>WHERE ticker IN (...)</c> queries for the <b>full</b> configured
-    /// backtest range, then stores Lean zip envelopes in RAM. <see cref="Fetch"/>
-    /// returns a cache hit, or one single-ticker full-range query on miss. Date
-    /// windows passed into PreHydrate are ignored so a short screen span cannot
-    /// become the ticker's entire history. <see cref="Evict"/> is a no-op (do not
+    /// Bars are raw (as traded) and come from <c>daily_prices</c> (Sharadar SEP and SFP):
+    /// close is <c>closeunadj</c>; open, high and low are scaled by that session's
+    /// <c>closeunadj / close</c>; volume is scaled by the inverse, giving shares as traded.
+    /// Factor files (<c>equity/usa/factor_files/{ticker}.csv</c>) are built from Sharadar
+    /// <c>actions</c> splits and cash dividends (<see cref="ClickHouseCorporateActions"/>), so a
+    /// security in <c>DataNormalizationMode.Raw</c> receives LEAN Split and Dividend events.
+    ///
+    /// Bulk <see cref="PreHydrate"/> loads many tickers in large <c>WHERE ticker IN (...)</c>
+    /// queries for the <b>full</b> configured backtest range, then stores Lean zip envelopes and
+    /// factor files in RAM. <see cref="Fetch"/> returns a cache hit, or one single-ticker
+    /// full-range load on miss. Date windows passed into PreHydrate are ignored so a short screen
+    /// span cannot become the ticker's entire history. <see cref="Evict"/> is a no-op (do not
     /// drop bars while invested).
     ///
     /// CompositeDataProvider order: ClickHouseDataProvider then DefaultDataProvider.
     /// </summary>
     public class ClickHouseDataProvider : BaseDownloaderDataProvider
     {
-        private readonly HttpClient _http;
-        private readonly string _host;
-        private readonly int _port;
+        private readonly ClickHouseHttp _clickHouse;
         private readonly string _database;
-        private readonly string _user;
-        private readonly string _password;
 
         private readonly bool _materialize;
         private readonly int _historyPadDays;
         private readonly DateTime _startDate;
         private readonly DateTime _endDate;
 
-        // Full-range Lean zip envelopes from PreHydrate / Fetch miss. Never store a
-        // truncated screen window under this key.
+        // Full-range Lean zip envelopes and factor files from PreHydrate / Fetch miss, keyed by
+        // normalized data path. Never store a truncated screen window under these keys.
         private static readonly ConcurrentDictionary<string, byte[]> _zipBytesCache = new();
+        private static readonly ConcurrentDictionary<string, byte[]> _factorFileCache = new();
         private readonly bool _trace;
-        // OHLCV only. L7 screener_price_tech_daily is a wide ReplacingMergeTree;
-        // bars do not need FINAL or VCP/RS columns.
-        private const string EquityBarTable = "daily_metrics";
+        private int _actionsUnavailableLogged;
+
+        // Sharadar SEP + SFP OHLCV with closeunadj (narrow, unlike L7 screener tables).
+        private const string EquityBarTable = "daily_prices";
         // Large IN lists so a decade hydrate is one (or few) scans, not 50-name loops.
         private const int PreHydrateChunkSize = 2000;
+        private const string DailyPrefix = "equity/usa/daily/";
+        private const string FactorFilePrefix = "equity/usa/factor_files/";
 
         /// <summary>
         /// The most-recently-constructed provider instance. Python drives bulk
@@ -75,11 +78,8 @@ namespace QuantConnect.Lean.Engine.DataFeeds
         public ClickHouseDataProvider()
         {
             Current = this;
-            _host = Config.Get("clickhouse-host", "localhost");
-            _port = Config.GetInt("clickhouse-http-port", 8123);
-            _database = Config.Get("clickhouse-database", string.Empty);
-            _user = Config.Get("clickhouse-user", string.Empty);
-            _password = Config.Get("clickhouse-password", string.Empty);
+            _clickHouse = new ClickHouseHttp();
+            _database = _clickHouse.Database;
 
             var dataMode = Config.Get("clickhouse-data-mode", Config.Get("data-mode", string.Empty)).ToLowerInvariant();
             if (dataMode == "in_memory" || dataMode == "in-memory" || dataMode == "ram")
@@ -104,14 +104,9 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             _startDate = ParseIsoDate(Config.Get("clickhouse-backtest-start", "1998-01-01"));
             _endDate = ParseIsoDate(Config.Get("clickhouse-backtest-end", DateTime.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
 
-            _http = new HttpClient
-            {
-                Timeout = TimeSpan.FromSeconds(Config.GetInt("clickhouse-timeout-seconds", 60))
-            };
-
             if (_trace)
             {
-                Log.Trace($"ClickHouseDataProvider(): dataMode={(_materialize ? "disk_cache" : "in_memory")} host={_host}:{_port} db={_database} padDays={_historyPadDays} range={_startDate:yyyy-MM-dd}->{_endDate:yyyy-MM-dd}");
+                Log.Trace($"ClickHouseDataProvider(): dataMode={(_materialize ? "disk_cache" : "in_memory")} host={_clickHouse.Host}:{_clickHouse.Port} db={_database} table={EquityBarTable} prices=raw padDays={_historyPadDays} range={_startDate:yyyy-MM-dd}->{_endDate:yyyy-MM-dd}");
             }
         }
 
@@ -124,62 +119,75 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                 Log.Trace($"ClickHouseDataProvider.Fetch(): key='{key}' normalized='{normalizedKey}'");
             }
 
-            if (!IsSupportedKey(normalizedKey))
+            var kind = KeyKind(normalizedKey);
+            if (kind == SupportedKey.None)
             {
                 return null;
             }
 
-            if (_zipBytesCache.TryGetValue(normalizedKey, out var cached) && cached != null && cached.Length > 0)
+            var cache = kind == SupportedKey.Daily ? _zipBytesCache : _factorFileCache;
+            var cacheKey = normalizedKey.ToLowerInvariant();
+            if (cache.TryGetValue(cacheKey, out var cached) && cached != null && cached.Length > 0)
             {
                 if (_trace)
                 {
-                    Log.Trace($"ClickHouseDataProvider.Fetch(): cache HIT {normalizedKey} ({cached.Length} bytes)");
+                    Log.Trace($"ClickHouseDataProvider.Fetch(): cache HIT {cacheKey} ({cached.Length} bytes)");
                 }
                 return new MemoryStream(cached, writable: false);
             }
 
             var ticker = ParseTickerFromKey(normalizedKey);
+            if (!IsSafeTicker(ticker) || string.IsNullOrEmpty(_database))
+            {
+                return null;
+            }
+            // A factor file for a ticker whose bars are already cached was built with them.
+            if (kind == SupportedKey.FactorFile && _zipBytesCache.ContainsKey(DailyZipKey(ticker)))
+            {
+                return null;
+            }
+
             var range = GetEffectiveRange();
             if (_trace)
             {
                 Log.Trace($"ClickHouseDataProvider.Fetch(): cache MISS live ClickHouse {ticker} {range.Start:yyyy-MM-dd}->{range.End:yyyy-MM-dd}");
             }
 
-            var zipBytes = FetchDirectDailyEquityZipBytes(ticker, range.Start, range.End);
-            if (zipBytes == null || zipBytes.Length == 0)
+            if (LoadTickers(new List<string> { ticker }, range.Start, range.End) == 0)
             {
                 return null;
             }
-
-            _zipBytesCache[normalizedKey] = zipBytes;
-            return new MemoryStream(zipBytes, writable: false);
+            return cache.TryGetValue(cacheKey, out var loaded) && loaded != null && loaded.Length > 0
+                ? new MemoryStream(loaded, writable: false)
+                : null;
         }
 
         /// <summary>
         /// Override GetStream to serve from the in-memory zip cache instead of reading from disk.
-        /// BaseDownloaderDataProvider calls GetStream after BuildAndOptionallyPersist completes.
-        /// Without this override, GetStream delegates to DefaultDataProvider.Fetch() which reads
-        /// from disk — but in in_memory mode the zip was never written to disk, so it returns null
-        /// and the 609/622 failure rate seen in the backtest log.
+        /// In in_memory mode the zip is never written to disk.
         /// </summary>
         protected override Stream GetStream(string key)
         {
-            var normalizedKey = NormalizeKey(key);
+            var normalizedKey = NormalizeKey(key).ToLowerInvariant();
             if (_zipBytesCache.TryGetValue(normalizedKey, out var cached))
             {
                 return new MemoryStream(cached, writable: false);
+            }
+            if (_factorFileCache.TryGetValue(normalizedKey, out var factor))
+            {
+                return new MemoryStream(factor, writable: false);
             }
             return base.Fetch(key);
         }
 
         protected override bool NeedToDownload(string filePath)
         {
-            var normalizedKey = NormalizeKey(filePath);
-            return !_zipBytesCache.ContainsKey(normalizedKey);
+            var normalizedKey = NormalizeKey(filePath).ToLowerInvariant();
+            return !_zipBytesCache.ContainsKey(normalizedKey) && !_factorFileCache.ContainsKey(normalizedKey);
         }
 
         /// <summary>
-        /// Bulk-load Lean zip envelopes for many tickers in large ClickHouse
+        /// Bulk-load Lean zip envelopes and factor files for many tickers in large ClickHouse
         /// <c>IN (...)</c> queries over the full configured backtest range.
         /// <paramref name="start"/> / <paramref name="end"/> are ignored.
         /// Tickers already cached are skipped (full range is never replaced by a shorter window).
@@ -204,8 +212,7 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                 if (string.IsNullOrWhiteSpace(raw)) continue;
                 var upper = raw.Trim().ToUpperInvariant();
                 if (!IsSafeTicker(upper) || !seen.Add(upper)) continue;
-                var key = DailyZipKey(upper);
-                if (!_zipBytesCache.ContainsKey(key))
+                if (!_zipBytesCache.ContainsKey(DailyZipKey(upper)))
                 {
                     unCached.Add(upper);
                 }
@@ -221,7 +228,11 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             {
                 var take = Math.Min(PreHydrateChunkSize, unCached.Count - i);
                 var chunk = unCached.GetRange(i, take);
-                total += PreHydrateChunk(chunk, range.Start, range.End);
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var count = LoadTickers(chunk, range.Start, range.End);
+                sw.Stop();
+                Log.Trace($"ClickHouseDataProvider.PreHydrate(): hydrated {count}/{chunk.Count} symbols in {sw.ElapsedMilliseconds}ms range={range.Start:yyyy-MM-dd}->{range.End:yyyy-MM-dd}");
+                total += count;
             }
             return total;
         }
@@ -238,7 +249,7 @@ namespace QuantConnect.Lean.Engine.DataFeeds
         }
 
         /// <summary>
-        /// Removes cached zip bytes for multiple tickers.
+        /// No-op for each ticker; see <see cref="Evict"/>.
         /// </summary>
         public void EvictMany(IEnumerable<string> tickers)
         {
@@ -252,79 +263,122 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             }
         }
 
-        private int PreHydrateChunk(List<string> chunk, DateTime rangeStart, DateTime rangeEnd)
+        /// <summary>
+        /// Loads raw bars and corporate actions for <paramref name="tickers"/> and caches a daily
+        /// zip and a factor file for each ticker that has bars. Returns the number of tickers stored.
+        /// </summary>
+        private int LoadTickers(List<string> tickers, DateTime rangeStart, DateTime rangeEnd)
         {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var tickerFilter = string.Join("','", chunk);
-            var sql = $@"
-                SELECT ticker, concat(
-                    formatDateTime(toDate(date), '%Y%m%d 00:00'), ',',
-                    toString(round(ifNull(open, close) * 10000)), ',',
-                    toString(round(ifNull(high, close) * 10000)), ',',
-                    toString(round(ifNull(low, close) * 10000)), ',',
-                    toString(round(ifNull(close, 0) * 10000)), ',',
-                    toString(toUInt64(ifNull(volume, 0)))
-                )
-                FROM {EquityBarTable}
-                WHERE ticker IN ('{tickerFilter}')
-                  AND date BETWEEN toDate('{rangeStart:yyyy-MM-dd}') AND toDate('{rangeEnd:yyyy-MM-dd}')
-                  AND close IS NOT NULL
-                  AND volume IS NOT NULL
-                ORDER BY ticker ASC, date ASC
-                FORMAT TabSeparated
-            ";
-
-            var rawBytes = QueryRawBytes(sql);
-            if (rawBytes == null || rawBytes.Length == 0)
+            var tickerLines = QueryRawBars(tickers, rangeStart, rangeEnd);
+            if (tickerLines.Count == 0)
             {
                 if (_trace)
                 {
-                    Log.Trace($"ClickHouseDataProvider.PreHydrate(): chunk empty tickers={chunk.Count} range={rangeStart:yyyy-MM-dd}->{rangeEnd:yyyy-MM-dd}");
+                    Log.Trace($"ClickHouseDataProvider.Load(): no bars tickers={tickers.Count} range={rangeStart:yyyy-MM-dd}->{rangeEnd:yyyy-MM-dd}");
                 }
                 return 0;
             }
 
-            var tickerLines = new Dictionary<string, StringBuilder>(StringComparer.OrdinalIgnoreCase);
-            using (var reader = new StreamReader(new MemoryStream(rawBytes), Encoding.UTF8))
-            {
-                string line;
-                while ((line = reader.ReadLine()) != null)
-                {
-                    if (string.IsNullOrWhiteSpace(line)) continue;
-                    var tabIdx = line.IndexOf('\t');
-                    if (tabIdx <= 0) continue;
-
-                    var symbol = line.Substring(0, tabIdx).Trim();
-                    var csvLine = line.Substring(tabIdx + 1);
-                    if (!tickerLines.TryGetValue(symbol, out var sb))
-                    {
-                        sb = new StringBuilder();
-                        tickerLines[symbol] = sb;
-                    }
-                    sb.AppendLine(csvLine);
-                }
-            }
+            var actions = QueryActions(tickerLines.Keys.ToList(), rangeStart);
 
             var count = 0;
             foreach (var kvp in tickerLines)
             {
                 var symbol = kvp.Key.ToUpperInvariant();
-                var csvBytes = Encoding.UTF8.GetBytes(kvp.Value.ToString());
-                var zipBytes = WrapLeanDailyZip(symbol, csvBytes);
+                var csv = kvp.Value.ToString();
+                var zipBytes = WrapLeanDailyZip(symbol, Encoding.UTF8.GetBytes(csv));
                 if (zipBytes.Length == 0) continue;
-                StoreCachedZip(symbol, zipBytes);
+
+                actions.TryGetValue(symbol, out var tickerActions);
+                var factorLines = ClickHouseCorporateActions.BuildFactorFile(
+                    ClickHouseCorporateActions.ParseLeanDailyCloses(csv), tickerActions);
+                var factorBytes = Encoding.UTF8.GetBytes(string.Join("\n", factorLines) + "\n");
+
+                // Store the factor file first: LEAN may ask for it as soon as the bars are visible.
+                StoreCached(_factorFileCache, FactorFileKey(symbol), factorBytes);
+                StoreCached(_zipBytesCache, DailyZipKey(symbol), zipBytes);
+                if (_trace && factorLines.Count > 1)
+                {
+                    Log.Trace($"ClickHouseDataProvider.Load(): {symbol} factor file {string.Join(" | ", factorLines)}");
+                }
                 count++;
             }
-
-            sw.Stop();
-            Log.Trace($"ClickHouseDataProvider.PreHydrate(): hydrated {count}/{chunk.Count} symbols in {sw.ElapsedMilliseconds}ms range={rangeStart:yyyy-MM-dd}->{rangeEnd:yyyy-MM-dd}");
             return count;
         }
 
-        private void StoreCachedZip(string ticker, byte[] zipBytes)
+        private Dictionary<string, StringBuilder> QueryRawBars(List<string> tickers, DateTime rangeStart, DateTime rangeEnd)
         {
-            var key = DailyZipKey(ticker);
-            _zipBytesCache[key] = zipBytes;
+            var tickerFilter = string.Join("','", tickers);
+            // k converts the split-adjusted open/high/low/volume of the session to its traded basis.
+            var sql = $@"
+                SELECT ticker, concat(
+                    formatDateTime(date, '%Y%m%d 00:00'), ',',
+                    toString(toInt64(round(ifNull(open, close) * k * 10000))), ',',
+                    toString(toInt64(round(ifNull(high, close) * k * 10000))), ',',
+                    toString(toInt64(round(ifNull(low, close) * k * 10000))), ',',
+                    toString(toInt64(round(closeunadj * 10000))), ',',
+                    toString(toUInt64(round(volume / k)))
+                )
+                FROM (
+                    SELECT ticker, date, open, high, low, close, volume, closeunadj,
+                           closeunadj / close AS k
+                    FROM {EquityBarTable} FINAL
+                    WHERE ticker IN ('{tickerFilter}')
+                      AND date BETWEEN toDate('{rangeStart:yyyy-MM-dd}') AND toDate('{rangeEnd:yyyy-MM-dd}')
+                      AND close > 0
+                      AND closeunadj > 0
+                      AND volume IS NOT NULL
+                )
+                ORDER BY ticker ASC, date ASC
+                FORMAT TabSeparated
+            ";
+
+            var rawBytes = _clickHouse.Query(sql);
+            var tickerLines = new Dictionary<string, StringBuilder>(StringComparer.OrdinalIgnoreCase);
+            if (rawBytes == null || rawBytes.Length == 0)
+            {
+                return tickerLines;
+            }
+            using var reader = new StreamReader(new MemoryStream(rawBytes), Encoding.UTF8);
+            string line;
+            while ((line = reader.ReadLine()) != null)
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                var tabIdx = line.IndexOf('\t');
+                if (tabIdx <= 0) continue;
+
+                var symbol = line.Substring(0, tabIdx).Trim();
+                if (!tickerLines.TryGetValue(symbol, out var sb))
+                {
+                    sb = new StringBuilder();
+                    tickerLines[symbol] = sb;
+                }
+                sb.Append(line, tabIdx + 1, line.Length - tabIdx - 1).Append('\n');
+            }
+            return tickerLines;
+        }
+
+        private Dictionary<string, List<ClickHouseCorporateActions.ActionRow>> QueryActions(List<string> tickers, DateTime rangeStart)
+        {
+            try
+            {
+                return ClickHouseCorporateActions.ParseActions(
+                    _clickHouse.Query(ClickHouseCorporateActions.ActionsSql(tickers, rangeStart)));
+            }
+            catch (Exception e)
+            {
+                // Bars stay usable; LEAN then sees no splits or dividends for these tickers.
+                if (System.Threading.Interlocked.Exchange(ref _actionsUnavailableLogged, 1) == 0)
+                {
+                    Log.Error($"ClickHouseDataProvider: Sharadar actions unavailable in {_database}; splits and dividends are NOT applied: {e.Message}");
+                }
+                return new Dictionary<string, List<ClickHouseCorporateActions.ActionRow>>(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
+        private void StoreCached(ConcurrentDictionary<string, byte[]> cache, string key, byte[] bytes)
+        {
+            cache[key] = bytes;
             if (!_materialize)
             {
                 return;
@@ -334,7 +388,7 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                 var normalizedPath = FileExtension.ToNormalizedPath(key);
                 var dir = Path.GetDirectoryName(normalizedPath);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-                File.WriteAllBytes(normalizedPath, zipBytes);
+                File.WriteAllBytes(normalizedPath, bytes);
             }
             catch
             {
@@ -344,7 +398,12 @@ namespace QuantConnect.Lean.Engine.DataFeeds
 
         private static string DailyZipKey(string ticker)
         {
-            return $"equity/usa/daily/{ticker.Trim().ToLowerInvariant()}.zip";
+            return $"{DailyPrefix}{ticker.Trim().ToLowerInvariant()}.zip";
+        }
+
+        private static string FactorFileKey(string ticker)
+        {
+            return $"{FactorFilePrefix}{ticker.Trim().ToLowerInvariant()}.csv";
         }
 
         /// <summary>
@@ -382,122 +441,25 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             return ms.ToArray();
         }
 
-        private void BuildAndOptionallyPersist(string key)
+        private enum SupportedKey
         {
-            if (string.IsNullOrEmpty(_database))
-            {
-                throw new InvalidOperationException("ClickHouseDataProvider requires 'clickhouse-database' config to be set");
-            }
-
-            var ticker = ParseTickerFromKey(key);
-            var range = GetEffectiveRange();
-
-            if (_trace && _materialize)
-            {
-                Log.Trace($"ClickHouseDataProvider.Build(): ticker={ticker} range=[{range.Start:yyyy-MM-dd}->{range.End:yyyy-MM-dd}] key='{key}'");
-            }
-
-            var zipBytes = FetchDirectDailyEquityZipBytes(ticker, range.Start, range.End);
-
-            _zipBytesCache[key] = zipBytes;
-
-            if (!_materialize)
-            {
-                return;
-            }
-
-            var db = QueryDbMaxes(ticker, range.Start, range.End);
-            var normalizedPath = FileExtension.ToNormalizedPath(key);
-            var dir = Path.GetDirectoryName(normalizedPath);
-            if (!string.IsNullOrEmpty(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            File.WriteAllBytes(normalizedPath, zipBytes);
-
-            if (_trace)
-            {
-                Log.Trace($"ClickHouseDataProvider.Build(): wrote {zipBytes.Length} bytes to '{normalizedPath}'");
-            }
-
-            var meta = new ClickHouseZipMeta
-            {
-                Ticker = ticker,
-                EffectiveStart = range.Start,
-                EffectiveEnd = range.End,
-                DbMaxDate = db.DbMaxDate,
-                DbLastUpdated = db.DbLastUpdated,
-                BuiltUtc = DateTime.UtcNow
-            };
-
-            File.WriteAllText(normalizedPath + ".meta.json", JsonConvert.SerializeObject(meta));
+            None,
+            Daily,
+            FactorFile
         }
 
-        private byte[] FetchDirectDailyEquityZipBytes(string ticker, DateTime start, DateTime end)
-        {
-            if (!IsSafeTicker(ticker))
-            {
-                return Array.Empty<byte>();
-            }
-            var sql = $@"
-                SELECT concat(
-                    formatDateTime(toDate(date), '%Y%m%d 00:00'), ',',
-                    toString(round(ifNull(open, close) * 10000)), ',',
-                    toString(round(ifNull(high, close) * 10000)), ',',
-                    toString(round(ifNull(low, close) * 10000)), ',',
-                    toString(round(ifNull(close, 0) * 10000)), ',',
-                    toString(toUInt64(ifNull(volume, 0)))
-                )
-                FROM {EquityBarTable}
-                WHERE ticker = '{ticker}'
-                  AND date BETWEEN toDate('{start:yyyy-MM-dd}') AND toDate('{end:yyyy-MM-dd}')
-                  AND close IS NOT NULL
-                  AND volume IS NOT NULL
-                ORDER BY date ASC
-                FORMAT TabSeparated
-            ";
-
-            var csvBytes = QueryRawBytes(sql);
-            if (_trace)
-            {
-                Log.Trace($"ClickHouseDataProvider.FetchDirect(): ticker={ticker} range={start:yyyy-MM-dd}->{end:yyyy-MM-dd} rawBytes={(csvBytes?.Length ?? -1)}");
-            }
-            if (csvBytes == null || csvBytes.Length == 0)
-            {
-                return Array.Empty<byte>();
-            }
-            return WrapLeanDailyZip(ticker, csvBytes);
-        }
-
-        private byte[] QueryRawBytes(string sql)
-        {
-            try
-            {
-                var url = $"http://{_host}:{_port}/?database={Uri.EscapeDataString(_database)}";
-
-                using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                req.Content = new StringContent(sql, Encoding.UTF8, "text/plain");
-
-                if (!string.IsNullOrEmpty(_user)) req.Headers.Add("X-ClickHouse-User", _user);
-                if (!string.IsNullOrEmpty(_password)) req.Headers.Add("X-ClickHouse-Key", _password);
-
-                using var resp = _http.Send(req);
-                resp.EnsureSuccessStatusCode();
-
-                return resp.Content.ReadAsByteArrayAsync().ConfigureAwait(false).GetAwaiter().GetResult();
-            }
-            catch (Exception e)
-            {
-                Log.Error($"ClickHouseDataProvider.QueryRawBytes(): {e.GetType().Name}: {e.Message}");
-                throw;
-            }
-        }
-
-        private static bool IsSupportedKey(string key)
+        private static SupportedKey KeyKind(string key)
         {
             var k = key.Replace('\\', '/').ToLowerInvariant();
-            return k.StartsWith("equity/usa/daily/") && k.EndsWith(".zip");
+            if (k.StartsWith(DailyPrefix) && k.EndsWith(".zip"))
+            {
+                return SupportedKey.Daily;
+            }
+            if (k.StartsWith(FactorFilePrefix) && k.EndsWith(".csv"))
+            {
+                return SupportedKey.FactorFile;
+            }
+            return SupportedKey.None;
         }
 
         private static string NormalizeKey(string key)
@@ -521,6 +483,17 @@ namespace QuantConnect.Lean.Engine.DataFeeds
                 }
             }
 
+            // Factor files are requested by absolute data-folder path; keep the relative tail.
+            foreach (var prefix in new[] { DailyPrefix, FactorFilePrefix })
+            {
+                var index = key.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+                if (index > 0)
+                {
+                    key = key.Substring(index);
+                    break;
+                }
+            }
+
             return key;
         }
 
@@ -538,175 +511,9 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             return (start, _endDate.Date);
         }
 
-        private (DateTime? DbMaxDate, DateTime DbLastUpdated) QueryDbMaxes(string ticker, DateTime start, DateTime end)
-        {
-            var sql = $@"
-                SELECT
-                    max(toDate(date)) AS max_date,
-                    max(lastupdated) AS max_lastupdated
-                FROM {EquityBarTable}
-                WHERE ticker = '{ticker}'
-                  AND date BETWEEN toDate('{start:yyyy-MM-dd}') AND toDate('{end:yyyy-MM-dd}')
-                FORMAT JSONEachRow
-            ";
-
-            var rows = QueryJsonEachRow(sql);
-            if (rows.Count == 0)
-            {
-                return (null, DateTime.MinValue);
-            }
-
-            var row = rows[0];
-
-            DateTime? maxDate = null;
-            if (row.TryGetValue("max_date", out var maxDateObj) && maxDateObj != null)
-            {
-                var s = maxDateObj.ToString();
-                if (!string.IsNullOrEmpty(s))
-                {
-                    maxDate = DateTime.Parse(s, CultureInfo.InvariantCulture).Date;
-                }
-            }
-
-            var maxLastUpdated = DateTime.MinValue;
-            if (row.TryGetValue("max_lastupdated", out var maxUpdatedObj) && maxUpdatedObj != null)
-            {
-                var s = maxUpdatedObj.ToString();
-                if (!string.IsNullOrEmpty(s))
-                {
-                    maxLastUpdated = DateTime.Parse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal).ToUniversalTime();
-                }
-            }
-
-            return (maxDate, maxLastUpdated);
-        }
-
-        private List<DailyBarRow> QueryDailyBars(string ticker, DateTime start, DateTime end)
-        {
-            var sql = $@"
-                SELECT
-                    toDate(date) AS date,
-                    ifNull(open, close) AS open,
-                    ifNull(high, close) AS high,
-                    ifNull(low, close) AS low,
-                    ifNull(close, 0) AS close,
-                    ifNull(volume, 0) AS volume
-                FROM {EquityBarTable}
-                WHERE ticker = '{ticker}'
-                  AND date BETWEEN toDate('{start:yyyy-MM-dd}') AND toDate('{end:yyyy-MM-dd}')
-                  AND close IS NOT NULL
-                  AND volume IS NOT NULL
-                ORDER BY date ASC
-                FORMAT JSONEachRow
-            ";
-
-            var rows = QueryJsonEachRow(sql);
-            var result = new List<DailyBarRow>(rows.Count);
-            foreach (var r in rows)
-            {
-                result.Add(new DailyBarRow
-                {
-                    Date = DateTime.Parse(r["date"].ToString(), CultureInfo.InvariantCulture).Date,
-                    Open = Convert.ToDecimal(r["open"], CultureInfo.InvariantCulture),
-                    High = Convert.ToDecimal(r["high"], CultureInfo.InvariantCulture),
-                    Low = Convert.ToDecimal(r["low"], CultureInfo.InvariantCulture),
-                    Close = Convert.ToDecimal(r["close"], CultureInfo.InvariantCulture),
-                    Volume = Convert.ToInt64(r["volume"], CultureInfo.InvariantCulture)
-                });
-            }
-
-            return result;
-        }
-
-        private List<Dictionary<string, object>> QueryJsonEachRow(string sql)
-        {
-            var url = $"http://{_host}:{_port}/?database={Uri.EscapeDataString(_database)}&default_format=JSONEachRow";
-
-            using var req = new HttpRequestMessage(HttpMethod.Post, url);
-            req.Content = new StringContent(sql, Encoding.UTF8, "text/plain");
-
-            if (!string.IsNullOrEmpty(_user)) req.Headers.Add("X-ClickHouse-User", _user);
-            if (!string.IsNullOrEmpty(_password)) req.Headers.Add("X-ClickHouse-Key", _password);
-
-            using var resp = _http.Send(req);
-            resp.EnsureSuccessStatusCode();
-
-            var payload = resp.Content.ReadAsStringAsync().ConfigureAwait(false).GetAwaiter().GetResult();
-            var rows = new List<Dictionary<string, object>>();
-
-            foreach (var line in payload.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                var trimmed = line.Trim();
-                if (trimmed.Length == 0) continue;
-                rows.Add(JsonConvert.DeserializeObject<Dictionary<string, object>>(trimmed));
-            }
-
-            return rows;
-        }
-
-        private static byte[] BuildDailyEquityZipBytes(string ticker, List<DailyBarRow> rows)
-        {
-            var lower = ticker.ToLowerInvariant();
-            var entryName = $"{lower}.csv";
-
-            var sb = new StringBuilder(rows.Count * 64);
-            foreach (var r in rows)
-            {
-                // LEAN daily/hour equities use: yyyyMMdd HH:mm, scaled O,H,L,C, volume
-                var ts = r.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture) + " 00:00";
-                sb.Append(ts);
-                sb.Append(',');
-                sb.Append(ScalePrice(r.Open));
-                sb.Append(',');
-                sb.Append(ScalePrice(r.High));
-                sb.Append(',');
-                sb.Append(ScalePrice(r.Low));
-                sb.Append(',');
-                sb.Append(ScalePrice(r.Close));
-                sb.Append(',');
-                sb.Append(r.Volume);
-                sb.Append('\n');
-            }
-
-            using var ms = new MemoryStream();
-            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
-            {
-                var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
-                using var entryStream = entry.Open();
-                using var writer = new StreamWriter(entryStream, Encoding.UTF8);
-                writer.Write(sb.ToString());
-            }
-            return ms.ToArray();
-        }
-
-        private static int ScalePrice(decimal p)
-        {
-            return (int)Math.Round(p * 10000m, MidpointRounding.AwayFromZero);
-        }
-
         private static DateTime ParseIsoDate(string value)
         {
             return DateTime.ParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture);
-        }
-
-        private sealed class DailyBarRow
-        {
-            public DateTime Date;
-            public decimal Open;
-            public decimal High;
-            public decimal Low;
-            public decimal Close;
-            public long Volume;
-        }
-
-        private sealed class ClickHouseZipMeta
-        {
-            public string Ticker { get; set; }
-            public DateTime EffectiveStart { get; set; }
-            public DateTime EffectiveEnd { get; set; }
-            public DateTime? DbMaxDate { get; set; }
-            public DateTime DbLastUpdated { get; set; }
-            public DateTime BuiltUtc { get; set; }
         }
     }
 }
