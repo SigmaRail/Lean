@@ -2486,6 +2486,40 @@ namespace QuantConnect.Tests.Common.Securities
             }
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SplitWithInexactDecimalFactorKeepsWholeShares(bool hasData)
+        {
+            var algorithm = new QCAlgorithm();
+            algorithm.SubscriptionManager.SetDataManager(new DataManagerStub(algorithm));
+            algorithm.SetLiveMode(true);
+
+            var rgc = algorithm.AddEquity("RGC");
+            if (hasData)
+            {
+                // the raw bar LEAN has already split-adjusted when the split is applied
+                rgc.SetMarketPrice(new TradeBar(new DateTime(2025, 06, 16), rgc.Symbol, 15.66m, 15.66m, 15.66m, 15.66m, 100m, Time.OneDay));
+            }
+            rgc.Holdings.SetHoldings(748.36m, 3);
+            var initialCash = algorithm.Portfolio.CashBook.TotalValueInAccountCurrency;
+
+            // A 38-for-1 split as LEAN reads it from a factor file: 1/38 has no exact decimal form,
+            // and 3 divided by the rounded factor is a hair below 114.
+            var splitFactor = 1m / 38m;
+            Assert.Less(3m / splitFactor, 114m);
+            var split = new Split(rgc.Symbol, new DateTime(2025, 06, 16), 595.10m, splitFactor, SplitType.SplitOccurred);
+            algorithm.Portfolio.ApplySplit(split,
+                rgc,
+                algorithm.LiveMode,
+                algorithm.SubscriptionManager.SubscriptionDataConfigService
+                    .GetSubscriptionDataConfigs(rgc.Symbol)
+                    .DataNormalizationMode());
+
+            Assert.AreEqual(114m, rgc.Holdings.Quantity);
+            // every share survived the split, so no cash in lieu was paid
+            Assert.AreEqual(initialCash, algorithm.Portfolio.CashBook.TotalValueInAccountCurrency);
+        }
+
         [Test]
         public void HoldingsPriceIsUpdatedOnSplit()
         {

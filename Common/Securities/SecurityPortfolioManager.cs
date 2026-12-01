@@ -819,6 +819,14 @@ namespace QuantConnect.Securities
         }
 
         /// <summary>
+        /// Largest gap between a split's rescaled quantity and a whole number that is treated as
+        /// decimal division error rather than a fractional share. Division error is around 1e-26
+        /// of the quantity; genuine fractional shares from a split are far coarser and still
+        /// become cash in lieu.
+        /// </summary>
+        private const decimal SplitWholeShareTolerance = 0.000000000001m;
+
+        /// <summary>
         /// Applies a split to the portfolio
         /// </summary>
         /// <param name="split">The split to be applied</param>
@@ -839,8 +847,17 @@ namespace QuantConnect.Securities
                 return;
             }
 
-            // we need to modify our holdings in light of the split factor
+            // we need to modify our holdings in light of the split factor. A split factor such
+            // as 1/38 has no exact decimal form, so the quotient can land a hair below a whole
+            // number (3 / 0.0263157894736842105263157895 = 113.99999999999999999999999989).
+            // Snap that division error to the whole number before the truncation below, so a
+            // split that yields whole shares keeps all of them (SigmaRail: 3 shares at 38:1 -> 114).
             var quantity = security.Holdings.Quantity / split.SplitFactor;
+            var wholeQuantity = Math.Round(quantity);
+            if (Math.Abs(quantity - wholeQuantity) <= SplitWholeShareTolerance)
+            {
+                quantity = wholeQuantity;
+            }
             var avgPrice = security.Holdings.AveragePrice * split.SplitFactor;
 
             // we'll model this as a cash adjustment. The security is priced in its quote currency,
