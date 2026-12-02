@@ -8,6 +8,8 @@ on:
       - '**/*.cs'
       - '**/*.csproj'
       - 'Dockerfile'
+      - 'DockerfileSlim'
+      - 'requirements-slim.txt'
       - 'build-docker-image'
       - '.github/workflows/build-docker-image.yml'
   workflow_dispatch:
@@ -136,7 +138,10 @@ jobs:
           PLATFORMS="${{ github.event.inputs.platform || 'linux/amd64,linux/arm64' }}"
 
           echo "Building and pushing: ${IMAGE}:latest, ${IMAGE}:${SHORT_SHA} (${PLATFORMS})"
+          # SigmaRail/sigmarail#180: the published image is the slim runtime (DockerfileSlim),
+          # not QuantConnect's research foundation; Dockerfile stays as upstream has it.
           docker buildx build \
+            -f DockerfileSlim \
             --platform "${PLATFORMS}" \
             --build-arg "LEAN_VERSION=${SHORT_SHA}" \
             --tag "${IMAGE}:latest" \

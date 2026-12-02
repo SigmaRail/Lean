@@ -1,0 +1,37 @@
+# Python packages for DockerfileSlim (SigmaRail/sigmarail#180), at the versions in
+# ghcr.io/sigmarail/lean/lean-clickhouse@sha256:ebc5b51c... (the full image).
+#
+# Measured, not guessed: the full image ran the SigmaRail LEAN smoke tests (SPY buy and
+# hold, trend-template-breakout, corporate actions, the engine smoke) with a sitecustomize
+# that recorded sys.modules and the files mapped into the LEAN process. Every third-party
+# module those runs imported is here, at the full image's version:
+# - LEAN at start-up: numpy, pandas, matplotlib (Common/AlgorithmImports.py,
+#   Common/Python/PandasConverter.cs) and their dependencies;
+# - SigmaRail's v3 runtime and the vendored Spec: pydantic;
+# - pandas' optional accelerators, which it uses when installed and which can change
+#   numerical paths: bottleneck, numexpr, pyarrow;
+# - also imported: cloudpickle, defusedxml.
+numpy==1.26.4
+pandas==2.1.4
+python-dateutil==2.9.0.post0
+pytz==2025.2
+tzdata==2025.3
+six==1.17.0
+matplotlib==3.8.4
+contourpy==1.3.3
+cycler==0.12.1
+fonttools==4.61.1
+kiwisolver==1.4.9
+packaging==25.0
+pillow==12.1.0
+pyparsing==3.3.2
+pydantic==2.12.5
+pydantic_core==2.41.5
+annotated-types==0.7.0
+typing-inspection==0.4.2
+typing_extensions==4.15.0
+Bottleneck==1.6.0
+numexpr==2.14.1
+pyarrow==19.0.1
+cloudpickle==3.1.2
+defusedxml==0.7.1

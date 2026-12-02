@@ -1,0 +1,75 @@
+#
+#   Slim LEAN image with the ClickHouse data provider (SigmaRail/sigmarail#180)
+#
+#   Only what a SigmaRail run loads: the .NET 10 runtime, the Python that LEAN's
+#   pythonnet embeds (3.11), the packages in requirements-slim.txt and the engine.
+#   No QuantConnect research stack, Java, conda or debuggers.
+#
+#   ENGINE=context (default) copies binaries built in this checkout, like Dockerfile:
+#       dotnet build -c Release && docker build -f DockerfileSlim -t lean-slim .
+#   ENGINE=image copies /Lean and /Data from an existing image, to compare runtimes
+#   with byte-identical engine binaries:
+#       docker build -f DockerfileSlim --build-arg ENGINE=image \
+#         --build-arg ENGINE_IMAGE=ghcr.io/sigmarail/lean/lean-clickhouse@sha256:... -t lean-slim .
+#
+ARG ENGINE=context
+ARG ENGINE_IMAGE=busybox:1.36
+# Debian bookworm with CPython 3.11, the version pythonnet targets; pinned by digest.
+ARG PYTHON_IMAGE=python:3.11-slim-bookworm@sha256:a83ba18aef0f865b1a4a611c2cf460fe446f2795673bbb9fe43be570439e3b39
+
+FROM scratch AS engine-context
+COPY ./Data/market-hours /Data/market-hours
+COPY ./Launcher/bin/Release/ /Lean/Launcher/bin/Release/
+COPY ./Optimizer.Launcher/bin/Release/ /Lean/Optimizer.Launcher/bin/Release/
+COPY ./Report/bin/Release/ /Lean/Report/bin/Release/
+COPY ./DownloaderDataProvider/bin/Release/ /Lean/DownloaderDataProvider/bin/Release/
+
+FROM ${ENGINE_IMAGE} AS engine-image
+
+FROM engine-${ENGINE} AS engine
+
+FROM ${PYTHON_IMAGE}
+
+ARG LEAN_VERSION=custom
+ARG DOTNET_VERSION=10.0.2
+
+LABEL description="Slim LEAN engine with ClickHouseDataProvider for SigmaRail"
+LABEL lean_version=${LEAN_VERSION}
+LABEL org.opencontainers.image.source="https://github.com/SigmaRail/Lean"
+LABEL org.opencontainers.image.version=${LEAN_VERSION}
+
+# .NET 10 runtime only (the Launcher needs Microsoft.NETCore.App, not ASP.NET or the SDK),
+# and its native dependencies.
+ENV DOTNET_ROOT=/usr/share/dotnet \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl libicu72 libssl3 \
+    && curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+    && bash /tmp/dotnet-install.sh --runtime dotnet --version "${DOTNET_VERSION}" --install-dir "${DOTNET_ROOT}" \
+    && ln -s "${DOTNET_ROOT}/dotnet" /usr/bin/dotnet \
+    && rm /tmp/dotnet-install.sh \
+    && apt-get purge -y curl && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Python packages a run imports, pinned (requirements-slim.txt says how the list was measured).
+COPY requirements-slim.txt /tmp/requirements-slim.txt
+RUN pip install --no-cache-dir -r /tmp/requirements-slim.txt && rm /tmp/requirements-slim.txt
+
+# pythonnet embeds this interpreter.
+ENV PYTHONNET_PYDLL=/usr/local/lib/libpython3.11.so.1.0 \
+    MPLBACKEND=Agg
+
+COPY --from=engine /Lean /Lean
+COPY --from=engine /Data/market-hours /Data/market-hours
+
+# Data directory structure LEAN expects.
+RUN mkdir -p /Data/equity/usa/daily /Data/symbol-properties \
+    && echo "symbol,market,security-type,listing-date,delisting-date,strike-price,option-type,underlying-symbol,underlying-security-type,contract-multiplier,minimum-price-variation" \
+       > /Data/symbol-properties/symbol-properties-database.csv \
+    && ln -sfn /Lean/Launcher/bin/Release /Lean/Launcher/bin/Debug
+
+# Lean CLI mounts config into /Lean/Launcher/bin/Debug/config.json. Can override with '-w'.
+WORKDIR /Lean/Launcher/bin/Debug
+
+ENTRYPOINT [ "dotnet", "QuantConnect.Lean.Launcher.dll" ]
