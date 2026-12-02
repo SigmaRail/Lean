@@ -1,6 +1,7 @@
 # Build the slim image for both platforms on pull requests, without publishing it
-# (SigmaRail/sigmarail#180). Reports each platform's compressed size and checks that
-# the runtime starts: .NET loads the launcher and Python imports every locked package.
+# (SigmaRail/sigmarail#180). Reports each platform's compressed size, then checks the
+# runtime: Python imports the locked packages, the libpython that pythonnet loads
+# (PYTHONNET_PYDLL) exists, .NET lists its runtimes and the LEAN launcher starts (--help).
 name: Check slim image
 
 on:
@@ -71,3 +72,7 @@ jobs:
           docker run --rm --platform "${{ matrix.platform }}" --entrypoint python lean-slim:check -c \
             "import numpy, pandas, matplotlib, pydantic, bottleneck, numexpr, pyarrow, cloudpickle, defusedxml; print('python ok')"
           docker run --rm --platform "${{ matrix.platform }}" --entrypoint dotnet lean-slim:check --list-runtimes
+          docker run --rm --platform "${{ matrix.platform }}" --entrypoint sh lean-slim:check -c \
+            'test -e "$PYTHONNET_PYDLL" && echo "PYTHONNET_PYDLL ok: $PYTHONNET_PYDLL"'
+          docker run --rm --platform "${{ matrix.platform }}" lean-slim:check --help | grep -q "Usage: Lean Platform"
+          echo "launcher ok"
