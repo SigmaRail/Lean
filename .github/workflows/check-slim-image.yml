@@ -64,6 +64,7 @@ jobs:
           print(f"**${{ matrix.platform }}**: {size / 1e9:.2f} GB compressed in {len(manifest['layers'])} layers")
           PY
           docker image ls lean-slim:check --format 'Unpacked: {{.Size}}' >> "$GITHUB_STEP_SUMMARY"
+          cat "$GITHUB_STEP_SUMMARY"
 
       - name: Check the runtime starts
         run: |
