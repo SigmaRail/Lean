@@ -26,7 +26,9 @@ Feature work can use short-lived branches off **`SigmaRail/master`**; integrate 
 - **`Launcher/Program.cs`** — applies job parameters to `clickhouse-*` config after a job exists; may switch to **`CompositeDataProvider`** when `composite-data-providers` is set (see comment in file re: dotted config keys).
 - **`Launcher/config.json`** — default **`CompositeDataProvider`** listing **`DefaultDataProvider`** + **`ClickHouseDataProvider`**.
 - **`Common/Python/PythonInitializer.cs`** — skips **`PythonEngine.Shutdown()`** to avoid GIL hang on container exit.
-- **`Dockerfile`**, **`build-docker-*`**, **`push-docker-image`**, **`.github/workflows/*`** — image build and optional CI.
+- **`DockerfileSlim`**, **`requirements-slim.txt`** — the published image: .NET 10, CPython 3.11 and only the Python packages a SigmaRail run imports (SigmaRail/sigmarail#180).
+- **`Dockerfile`** — upstream's image on QuantConnect's research foundation; kept as upstream has it, not published.
+- **`build-docker-*`**, **`push-docker-image`**, **`.github/workflows/*`** — image build and optional CI; all build **`DockerfileSlim`**.
 - **`Algorithm.CSharp/ClickHouseUniverseAlgorithm.cs`** — reference C# algorithm (optional).
 
 Details and verification steps: **`AGENTS.md`**.
@@ -34,9 +36,9 @@ Details and verification steps: **`AGENTS.md`**.
 ## Docker images
 
 - **Local tag:** build per **`AGENTS.md`** (e.g. `lean-local:latest` and optional commit tag).
-- **Published from this repository:** `ghcr.io/sigmarail/lean/lean-clickhouse` uses public multi-platform `latest` and 12-character commit tags.
+- **Published from this repository:** `ghcr.io/sigmarail/lean/lean-clickhouse` uses public multi-platform `latest` and 12-character commit tags, built from **`DockerfileSlim`**. SigmaRail pins the image by digest, never by `latest`.
 
-Rebuild the image after changing **`SigmaRail/master`** engine or provider code; the **`Dockerfile`** expects **pre-built `Release`** binaries copied into the image.
+Rebuild the image after changing **`SigmaRail/master`** engine or provider code; **`DockerfileSlim`** (like **`Dockerfile`**) expects **pre-built `Release`** binaries copied into the image. A Python package a run newly imports goes into **`requirements-slim.txt`**; a missing one fails the run with its module name.
 
 ## Updating from QuantConnect
 

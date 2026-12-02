@@ -39,7 +39,7 @@ Keep this list current when changing LEAN behavior:
 - `Common/Data/UniverseSelection/ClickHouseSectorUniverseSelectionModel.cs`
 - `Common/Data/UniverseSelection/ClickHouseIndustryUniverseSelectionModel.cs`
 - `Algorithm.CSharp/ClickHouseUniverseAlgorithm.cs`
-- `Dockerfile`
+- `DockerfileSlim`, `requirements-slim.txt` (the published image)
 - `Common/Data/UniverseSelection/ClickHouseUniverseSelectionIntent.md`
 - `Engine/DataFeeds/ClickHouseDataProvider.md`
 
@@ -49,15 +49,16 @@ Build release artifacts with the containerized .NET 10 SDK when the host SDK is 
 
 ```bash
 docker run --rm -v "$PWD":/Lean -w /Lean mcr.microsoft.com/dotnet/sdk:10.0 dotnet build -c Release
-docker build --tag lean-local:latest -f Dockerfile .
+docker build --tag lean-local:latest -f DockerfileSlim .
 ```
 
-LEAN CLI mounts configuration at `/Lean/Launcher/bin/Debug/config.json`. Keep the Dockerfile's
+LEAN CLI mounts configuration at `/Lean/Launcher/bin/Debug/config.json`. Keep `DockerfileSlim`'s
 Debug/Release path compatibility intact.
 
-The foundation image currently supplies Pydantic v2 for Python strategy configuration. Re-check the
-image when its tag or digest changes. Test both `linux/arm64` and `linux/amd64` before relying on a
-new foundation image across local and hosted runners.
+`DockerfileSlim` is the published image (SigmaRail/sigmarail#180): .NET 10, CPython 3.11 and the
+packages in `requirements-slim.txt`, which are what a SigmaRail run imports (Pydantic v2 among them).
+`Dockerfile` is upstream's image on QuantConnect's foundation and is not published. Test both
+`linux/arm64` and `linux/amd64` (the `Check slim image` workflow does) before relying on a change.
 
 ## Contribution and validation rules
 

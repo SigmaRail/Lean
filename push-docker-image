@@ -3,6 +3,9 @@
 # Push LEAN Docker image to GitHub Container Registry
 # Usage: ./push-docker-image
 #
+# Pushes the tags already built locally; build them from DockerfileSlim, the published
+# image (SigmaRail/sigmarail#180), for example with build-docker-image.
+#
 
 set -e
 

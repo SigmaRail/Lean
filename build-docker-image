@@ -25,7 +25,9 @@ echo "🐳 Building multi-platform Docker image..."
 # Use Buildx to publish a multi-platform image
 docker buildx create --name lean-builder --use 2>/dev/null || docker buildx use lean-builder
 
+# The published image is the slim runtime (DockerfileSlim, SigmaRail/sigmarail#180).
 docker buildx build \
+  -f DockerfileSlim \
   --platform linux/amd64,linux/arm64 \
   --build-arg LEAN_VERSION=${GIT_HASH} \
   -t ghcr.io/sigmarail/lean/lean-clickhouse:latest \
