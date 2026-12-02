@@ -25,6 +25,7 @@ Feature work can use short-lived branches off **`SigmaRail/master`**; integrate 
 - **`Common/Data/UniverseSelection/ClickHouse*.cs`** — universe screening over ClickHouse (separate from the engine feed provider).
 - **`Launcher/Program.cs`** — applies job parameters to `clickhouse-*` config after a job exists; may switch to **`CompositeDataProvider`** when `composite-data-providers` is set (see comment in file re: dotted config keys).
 - **`Launcher/config.json`** — default **`CompositeDataProvider`** listing **`DefaultDataProvider`** + **`ClickHouseDataProvider`**.
+- **`Common/Securities/SecurityPortfolioManager.cs`** — `ApplySplit` snaps a rescaled quantity within 1e-12 of a whole number to it before truncating, so a split whose decimal factor is inexact (1/38) keeps every whole share (3 shares at 38-for-1 stay 114, not 113).
 - **`Common/Python/PythonInitializer.cs`** — skips **`PythonEngine.Shutdown()`** to avoid GIL hang on container exit.
 - **`DockerfileSlim`**, **`requirements-slim.txt`** — the published image: .NET 10, CPython 3.11 and only the Python packages a SigmaRail run imports (SigmaRail/sigmarail#180).
 - **`Dockerfile`** — upstream's image on QuantConnect's research foundation; kept as upstream has it, not published.
@@ -76,6 +77,7 @@ Expect to re-validate after each upstream bump:
 - `Launcher/Program.cs`
 - `Launcher/config.json`
 - `Common/Python/PythonInitializer.cs`
+- `Common/Securities/SecurityPortfolioManager.cs` (`ApplySplit`)
 - `Engine/DataFeeds/ClickHouseDataProvider.cs` (if QC touches data-feed plumbing)
 
 ## Launcher config vs job parameters
