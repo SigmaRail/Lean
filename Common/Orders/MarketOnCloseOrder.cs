@@ -49,7 +49,9 @@ namespace QuantConnect.Orders
         /// at a session's regular close, is for that close (see <see cref="IsForCloseAtSubmission"/>). False by
         /// default, keeping LEAN's behaviour: every market on close order is for the next close after its submission.
         /// </summary>
-        /// <remarks>Set it in QCAlgorithm.Initialize() for an algorithm that decides on daily bars at the close.</remarks>
+        /// <remarks>Set it in QCAlgorithm.Initialize() for an algorithm that decides on daily bars at the close. It is
+        /// process-wide, like <see cref="SubmissionTimeBuffer"/>: it stays set for any later algorithm in the same
+        /// process, so reset it where several algorithms share one.</remarks>
         public static bool FillDailyDataAtSubmissionClose;
 
         /// <summary>
