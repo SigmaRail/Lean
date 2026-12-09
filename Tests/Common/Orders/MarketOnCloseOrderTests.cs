@@ -28,6 +28,27 @@ namespace QuantConnect.Tests.Common.Orders
         private static readonly SecurityExchangeHours Hours = MarketHoursDatabase.FromDataFolder()
             .GetExchangeHours(Market.USA, Symbols.SPY, SecurityType.Equity);
 
+        [SetUp]
+        public void SetUp()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = true;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = false;
+        }
+
+        [Test]
+        public void IsNeverForTheCloseAtSubmissionUnlessOptedIn()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = false;
+            var close = new DateTime(2015, 6, 5, 16, 0, 0);
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, Configs(Resolution.Daily), close));
+            Assert.AreEqual(new DateTime(2015, 6, 8, 16, 0, 0), MarketOnCloseOrder.GetMarketClose(Hours, close, Configs(Resolution.Daily), close));
+        }
+
         private static SubscriptionDataConfig[] Configs(Resolution resolution)
         {
             return new[]
@@ -48,17 +69,28 @@ namespace QuantConnect.Tests.Common.Orders
         public void IsForTheCloseAtSubmissionOnlyAtACloseOfDailyOnlyData(string localTime, Resolution resolution, bool expected)
         {
             var time = DateTime.Parse(localTime);
-            Assert.AreEqual(expected, MarketOnCloseOrder.IsForCloseAtSubmission(Hours, time, Configs(resolution)));
+            Assert.AreEqual(expected, MarketOnCloseOrder.IsForCloseAtSubmission(Hours, time, Configs(resolution), time));
         }
 
         [Test]
         public void IsNotForTheCloseAtSubmissionWithoutSubscriptionsOrWithAnIntradayOne()
         {
             var close = new DateTime(2015, 6, 5, 16, 0, 0);
-            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, Array.Empty<SubscriptionDataConfig>()));
-            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, null));
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, Array.Empty<SubscriptionDataConfig>(), close));
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, null, close));
             var mixed = new[] { Configs(Resolution.Daily)[0], Configs(Resolution.Minute)[0] };
-            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, mixed));
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, mixed, close));
+        }
+
+        [Test]
+        public void IsNotForTheCloseAtSubmissionWhenTheCachedBarIsNotThatClosesBar()
+        {
+            // Without daily bars ending at the close, D's bar arrives after midnight: at D's close the cache still
+            // holds D-1's bar, which ended at D's midnight
+            var close = new DateTime(2015, 6, 5, 16, 0, 0);
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, Configs(Resolution.Daily), close.Date));
+            Assert.IsFalse(MarketOnCloseOrder.IsForCloseAtSubmission(Hours, close, Configs(Resolution.Daily), null));
+            Assert.AreEqual(new DateTime(2015, 6, 8, 16, 0, 0), MarketOnCloseOrder.GetMarketClose(Hours, close, Configs(Resolution.Daily), close.Date));
         }
 
         [TestCase("2015-06-05 16:00:00", Resolution.Daily, "2015-06-05 16:00:00")]
@@ -68,7 +100,7 @@ namespace QuantConnect.Tests.Common.Orders
         public void GetMarketCloseIsInclusiveOnlyForTheCloseAtSubmission(string localTime, Resolution resolution, string expected)
         {
             Assert.AreEqual(DateTime.Parse(expected),
-                MarketOnCloseOrder.GetMarketClose(Hours, DateTime.Parse(localTime), Configs(resolution)));
+                MarketOnCloseOrder.GetMarketClose(Hours, DateTime.Parse(localTime), Configs(resolution), DateTime.Parse(localTime)));
         }
     }
 }

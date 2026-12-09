@@ -837,6 +837,7 @@ namespace QuantConnect.Tests.Common.Orders.Fills
         public void PerformsMarketOnCloseSubmittedAtTheCloseAtThatCloseOnlyWithDailySubscription(Resolution resolution, int quantity)
         {
             var close = new DateTime(2015, 06, 05, 16, 0, 0);
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = true;
             var config = CreateTradeBarConfig(Symbols.SPY, resolution);
             var equity = CreateEquity(config);
             var model = (EquityFillModel)equity.FillModel;
@@ -851,6 +852,7 @@ namespace QuantConnect.Tests.Common.Orders.Fills
                 new MockSubscriptionDataConfigProvider(config),
                 Time.OneHour,
                 null)).Single();
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = false;
 
             if (resolution == Resolution.Daily)
             {

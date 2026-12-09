@@ -32,6 +32,46 @@ namespace QuantConnect.Tests.Brokerages.Backtesting
         private static readonly DateTime Open = new DateTime(2015, 6, 5, 9, 30, 0);
         private static readonly DateTime Close = new DateTime(2015, 6, 5, 16, 0, 0);
 
+        [SetUp]
+        public void SetUp()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = true;
+        }
+
+        [TearDown]
+        public void TearDown()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = false;
+        }
+
+        [Test]
+        public void WithoutTheOptInAMarketOnCloseOrderOfDailyDataSubmittedAtTheCloseWaitsForTheNextStep()
+        {
+            MarketOnCloseOrder.FillDailyDataAtSubmissionClose = false;
+            var (algorithm, brokerage, events) = Setup(Resolution.Daily);
+            using var _ = brokerage;
+            brokerage.PlaceOrder(new MarketOnCloseOrder(Symbols.SPY, 10, algorithm.UtcTime) { Id = 1, Status = OrderStatus.New });
+
+            brokerage.Scan();
+
+            Assert.IsFalse(events.Any(e => e.Status == OrderStatus.Filled));
+        }
+
+        [Test]
+        public void AMarketOnCloseOrderOfDailyDataWithoutBarsEndingAtTheCloseDoesNotFillAtTheStaleClose()
+        {
+            // DailyPreciseEndTime false: at D's close the cache still holds D-1's bar, which ended at D's midnight
+            var (algorithm, brokerage, events) = Setup(Resolution.Daily);
+            using var _ = brokerage;
+            var previous = Open.Date.AddDays(-1);
+            algorithm.Securities[Symbols.SPY].SetMarketPrice(new TradeBar(previous, Symbols.SPY, 90m, 92m, 89m, 91m, 1000, Time.OneDay));
+            brokerage.PlaceOrder(new MarketOnCloseOrder(Symbols.SPY, 10, algorithm.UtcTime) { Id = 1, Status = OrderStatus.New });
+
+            brokerage.Scan();
+
+            Assert.IsFalse(events.Any(e => e.Status == OrderStatus.Filled));
+        }
+
         private static (AlgorithmStub, BacktestingBrokerage, List<OrderEvent>) Setup(Resolution resolution)
         {
             var algorithm = new AlgorithmStub(new MockDataFeed());

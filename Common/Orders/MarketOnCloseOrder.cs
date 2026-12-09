@@ -45,18 +45,31 @@ namespace QuantConnect.Orders
         public static TimeSpan SubmissionTimeBuffer = DefaultSubmissionTimeBuffer;
 
         /// <summary>
+        /// Opt-in: when true, a market on close order of a security subscribed only to daily data, submitted exactly
+        /// at a session's regular close, is for that close (see <see cref="IsForCloseAtSubmission"/>). False by
+        /// default, keeping LEAN's behaviour: every market on close order is for the next close after its submission.
+        /// </summary>
+        /// <remarks>Set it in QCAlgorithm.Initialize() for an algorithm that decides on daily bars at the close.</remarks>
+        public static bool FillDailyDataAtSubmissionClose;
+
+        /// <summary>
         /// Whether a market on close order submitted at <paramref name="localOrderTime"/> is for the market close at
         /// that same time. A daily bar is complete only at the close, so an algorithm subscribed only to daily data
-        /// decides on it at the close: an order it submits exactly at a session's regular close is for that close, and
-        /// is filled in the time step it was submitted in. Every other order is for the next market close after its
-        /// submission.
+        /// decides on it at the close: with <see cref="FillDailyDataAtSubmissionClose"/> set, an order it submits
+        /// exactly at a session's regular close is for that close, and is filled in the time step it was submitted in.
+        /// Every other order is for the next market close after its submission. The close's own daily bar must be the
+        /// one cached: without daily bars ending at the close (<see cref="IAlgorithmSettings.DailyPreciseEndTime"/>),
+        /// it arrives only after midnight, and the order is for the next close.
         /// </summary>
         /// <param name="hours">The security's exchange hours</param>
         /// <param name="localOrderTime">The order's submission time, in the exchange time zone</param>
         /// <param name="configs">The security's subscriptions, internal ones excluded</param>
-        public static bool IsForCloseAtSubmission(SecurityExchangeHours hours, DateTime localOrderTime, IEnumerable<SubscriptionDataConfig> configs)
+        /// <param name="lastBarEndTime">The end time of the security's cached trade bar, in the exchange time zone</param>
+        public static bool IsForCloseAtSubmission(SecurityExchangeHours hours, DateTime localOrderTime,
+            IEnumerable<SubscriptionDataConfig> configs, DateTime? lastBarEndTime)
         {
-            if (hours == null || hours.IsMarketAlwaysOpen || configs == null)
+            if (!FillDailyDataAtSubmissionClose || hours == null || hours.IsMarketAlwaysOpen || configs == null
+                || lastBarEndTime != localOrderTime)
             {
                 return false;
             }
@@ -75,9 +88,11 @@ namespace QuantConnect.Orders
         /// <param name="hours">The security's exchange hours</param>
         /// <param name="localOrderTime">The order's submission time, in the exchange time zone</param>
         /// <param name="configs">The security's subscriptions, internal ones excluded</param>
-        public static DateTime GetMarketClose(SecurityExchangeHours hours, DateTime localOrderTime, IEnumerable<SubscriptionDataConfig> configs)
+        /// <param name="lastBarEndTime">The end time of the security's cached trade bar, in the exchange time zone</param>
+        public static DateTime GetMarketClose(SecurityExchangeHours hours, DateTime localOrderTime,
+            IEnumerable<SubscriptionDataConfig> configs, DateTime? lastBarEndTime)
         {
-            return IsForCloseAtSubmission(hours, localOrderTime, configs)
+            return IsForCloseAtSubmission(hours, localOrderTime, configs, lastBarEndTime)
                 ? localOrderTime
                 : hours.GetNextMarketClose(localOrderTime, false);
         }

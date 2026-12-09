@@ -630,7 +630,7 @@ namespace QuantConnect.Orders.Fills
             var localOrderTime = order.Time.ConvertFromUtc(asset.Exchange.TimeZone);
             // An order of a daily-only security submitted exactly at a close is for that close
             var nextMarketClose = MarketOnCloseOrder.GetMarketClose(asset.Exchange.Hours, localOrderTime,
-                Parameters?.ConfigProvider?.GetSubscriptionDataConfigs(asset.Symbol));
+                Parameters?.ConfigProvider?.GetSubscriptionDataConfigs(asset.Symbol), asset.Cache.GetData<TradeBar>()?.EndTime);
 
             // wait until market closes after the order time
             if (asset.LocalTime < nextMarketClose)

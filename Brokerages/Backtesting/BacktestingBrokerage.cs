@@ -245,7 +245,8 @@ namespace QuantConnect.Brokerages.Backtesting
             }
             return MarketOnCloseOrder.IsForCloseAtSubmission(security.Exchange.Hours,
                 order.Time.ConvertFromUtc(security.Exchange.TimeZone),
-                Algorithm.SubscriptionManager.SubscriptionDataConfigService.GetSubscriptionDataConfigs(order.Symbol));
+                Algorithm.SubscriptionManager.SubscriptionDataConfigService.GetSubscriptionDataConfigs(order.Symbol),
+                security.Cache.GetData<TradeBar>()?.EndTime);
         }
 
         /// <summary>
