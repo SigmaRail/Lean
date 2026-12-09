@@ -14,6 +14,9 @@
 */
 
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using QuantConnect.Data;
 using QuantConnect.Interfaces;
 using QuantConnect.Securities;
 
@@ -40,6 +43,44 @@ namespace QuantConnect.Orders
         /// <remarks>Configurable so advanced users may modify this for special cases;
         /// Related issue: Github #5481</remarks>
         public static TimeSpan SubmissionTimeBuffer = DefaultSubmissionTimeBuffer;
+
+        /// <summary>
+        /// Whether a market on close order submitted at <paramref name="localOrderTime"/> is for the market close at
+        /// that same time. A daily bar is complete only at the close, so an algorithm subscribed only to daily data
+        /// decides on it at the close: an order it submits exactly at a session's regular close is for that close, and
+        /// is filled in the time step it was submitted in. Every other order is for the next market close after its
+        /// submission.
+        /// </summary>
+        /// <param name="hours">The security's exchange hours</param>
+        /// <param name="localOrderTime">The order's submission time, in the exchange time zone</param>
+        /// <param name="configs">The security's subscriptions, internal ones excluded</param>
+        public static bool IsForCloseAtSubmission(SecurityExchangeHours hours, DateTime localOrderTime, IEnumerable<SubscriptionDataConfig> configs)
+        {
+            if (hours == null || hours.IsMarketAlwaysOpen || configs == null)
+            {
+                return false;
+            }
+            var subscriptions = configs.ToList();
+            if (subscriptions.Count == 0 || subscriptions.Any(x => x.Resolution != Resolution.Daily))
+            {
+                return false;
+            }
+            return hours.GetNextMarketClose(localOrderTime.AddTicks(-1), false) == localOrderTime;
+        }
+
+        /// <summary>
+        /// The market close a market on close order submitted at <paramref name="localOrderTime"/> fills at: the close
+        /// at its submission time when <see cref="IsForCloseAtSubmission"/>, otherwise the next market close.
+        /// </summary>
+        /// <param name="hours">The security's exchange hours</param>
+        /// <param name="localOrderTime">The order's submission time, in the exchange time zone</param>
+        /// <param name="configs">The security's subscriptions, internal ones excluded</param>
+        public static DateTime GetMarketClose(SecurityExchangeHours hours, DateTime localOrderTime, IEnumerable<SubscriptionDataConfig> configs)
+        {
+            return IsForCloseAtSubmission(hours, localOrderTime, configs)
+                ? localOrderTime
+                : hours.GetNextMarketClose(localOrderTime, false);
+        }
 
         /// <summary>
         /// MarketOnClose Order Type

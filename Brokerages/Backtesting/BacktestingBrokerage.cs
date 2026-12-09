@@ -234,6 +234,21 @@ namespace QuantConnect.Brokerages.Backtesting
         }
 
         /// <summary>
+        /// Whether the order is a market on close order of a daily-only security submitted at the close it is for,
+        /// which fills in the time step it was submitted in (see <see cref="MarketOnCloseOrder.IsForCloseAtSubmission"/>)
+        /// </summary>
+        private bool IsMarketOnCloseForThisClose(Order order)
+        {
+            if (order.Type != OrderType.MarketOnClose || !Algorithm.Securities.TryGetValue(order.Symbol, out var security))
+            {
+                return false;
+            }
+            return MarketOnCloseOrder.IsForCloseAtSubmission(security.Exchange.Hours,
+                order.Time.ConvertFromUtc(security.Exchange.TimeZone),
+                Algorithm.SubscriptionManager.SubscriptionDataConfigService.GetSubscriptionDataConfigs(order.Symbol));
+        }
+
+        /// <summary>
         /// Scans all the outstanding orders and applies the algorithm model fills to generate the order events
         /// </summary>
         public virtual void Scan()
@@ -278,8 +293,10 @@ namespace QuantConnect.Brokerages.Backtesting
                         continue;
                     }
 
-                    // all order fills are processed on the next bar (except for market orders)
-                    if (order.Time == Algorithm.UtcTime && order.Type != OrderType.Market && order.Type != OrderType.ComboMarket && order.Type != OrderType.OptionExercise)
+                    // all order fills are processed on the next bar (except for market orders, and market on close orders
+                    // submitted at the close they are for)
+                    if (order.Time == Algorithm.UtcTime && order.Type != OrderType.Market && order.Type != OrderType.ComboMarket && order.Type != OrderType.OptionExercise
+                        && !IsMarketOnCloseForThisClose(order))
                     {
                         stillNeedsScan = true;
                         continue;

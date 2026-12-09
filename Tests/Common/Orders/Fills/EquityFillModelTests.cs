@@ -831,6 +831,39 @@ namespace QuantConnect.Tests.Common.Orders.Fills
             Assert.AreEqual(expected, fill.FillPrice);
         }
 
+        [TestCase(Resolution.Daily, 100)]
+        [TestCase(Resolution.Daily, -100)]
+        [TestCase(Resolution.Minute, 100)]
+        public void PerformsMarketOnCloseSubmittedAtTheCloseAtThatCloseOnlyWithDailySubscription(Resolution resolution, int quantity)
+        {
+            var close = new DateTime(2015, 06, 05, 16, 0, 0);
+            var config = CreateTradeBarConfig(Symbols.SPY, resolution);
+            var equity = CreateEquity(config);
+            var model = (EquityFillModel)equity.FillModel;
+            var order = new MarketOnCloseOrder(Symbols.SPY, quantity, close.ConvertToUtc(TimeZones.NewYork));
+            TimeKeeper.SetUtcDateTime(close.ConvertToUtc(TimeZones.NewYork));
+            equity.SetMarketPrice(new TradeBar(close.Date.AddHours(9.5), Symbols.SPY, 1.33m, 2m, 0.5m, 1.40m, 100,
+                close - close.Date.AddHours(9.5)));
+
+            var fill = model.Fill(new FillModelParameters(
+                equity,
+                order,
+                new MockSubscriptionDataConfigProvider(config),
+                Time.OneHour,
+                null)).Single();
+
+            if (resolution == Resolution.Daily)
+            {
+                // a daily bar is complete only at the close: an order submitted at the close is for that close
+                Assert.AreEqual(order.Quantity, fill.FillQuantity);
+                Assert.AreEqual(1.40m, fill.FillPrice);
+            }
+            else
+            {
+                Assert.AreEqual(0, fill.FillQuantity);
+            }
+        }
+
         [TestCase(-100)]
         [TestCase(100)]
         public void PerformsMarketOnCloseUsingClosingPriceWithMinuteTradeBarSubscription(int quantity)
