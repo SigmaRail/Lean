@@ -32,11 +32,14 @@ FROM ${PYTHON_IMAGE}
 
 ARG LEAN_VERSION=custom
 ARG DOTNET_VERSION=10.0.2
+ARG ALPACA_COMMIT=none
 
 LABEL description="Slim LEAN engine with ClickHouseDataProvider for SigmaRail"
 LABEL lean_version=${LEAN_VERSION}
 LABEL org.opencontainers.image.source="https://github.com/SigmaRail/Lean"
 LABEL org.opencontainers.image.version=${LEAN_VERSION}
+# The SigmaRail/Lean.Brokerages.Alpaca commit in Launcher/bin/Release (sigmarail-brokerages/alpaca.env)
+LABEL org.sigmarail.alpaca_commit=${ALPACA_COMMIT}
 
 # .NET 10 runtime only (the Launcher needs Microsoft.NETCore.App, not ASP.NET or the SDK),
 # and its native dependencies.

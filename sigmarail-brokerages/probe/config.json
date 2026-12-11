@@ -1,0 +1,59 @@
+{
+ "data-provider": "QuantConnect.Lean.Engine.DataFeeds.CompositeDataProvider",
+ "composite-data-providers": "[\"QuantConnect.Lean.Engine.DataFeeds.ClickHouseDataProvider\",\"QuantConnect.Lean.Engine.DataFeeds.DefaultDataProvider\"]",
+ "data-channel-provider": "DataChannelProvider",
+ "data-aggregator": "QuantConnect.Lean.Engine.DataFeeds.AggregationManager",
+ "factor-file-provider": "QuantConnect.Data.Auxiliary.LocalDiskFactorFileProvider",
+ "map-file-provider": "QuantConnect.Lean.Engine.DataFeeds.ClickHouseMapFileProvider",
+ "cache-timeout-seconds": 900,
+ "initialization-timeout": 1800,
+ "clickhouse-timeout-seconds": 300,
+ "clickhouse-data-mode": "in_memory",
+ "clickhouse-materialize": false,
+ "clickhouse-trace": true,
+ "clickhouse-history-pad-days": 365,
+ "environment": "live-paper",
+ "environments": {
+  "live-paper": {
+   "live-mode": true,
+   "setup-handler": "QuantConnect.Lean.Engine.Setup.BrokerageSetupHandler",
+   "result-handler": "QuantConnect.Lean.Engine.Results.LiveTradingResultHandler",
+   "data-feed-handler": "QuantConnect.Lean.Engine.DataFeeds.LiveTradingDataFeed",
+   "real-time-handler": "QuantConnect.Lean.Engine.RealTime.LiveTradingRealTimeHandler",
+   "history-provider": [
+    "SubscriptionDataReaderHistoryProvider"
+   ],
+   "transaction-handler": "QuantConnect.Lean.Engine.TransactionHandlers.BrokerageTransactionHandler",
+   "live-mode-brokerage": "AlpacaBrokerage",
+   "data-queue-handler": [
+    "AlpacaBrokerage"
+   ],
+   "data-provider": "QuantConnect.Lean.Engine.DataFeeds.CompositeDataProvider",
+   "composite-data-providers": "[\"QuantConnect.Lean.Engine.DataFeeds.ClickHouseDataProvider\",\"QuantConnect.Lean.Engine.DataFeeds.DefaultDataProvider\"]"
+  }
+ },
+ "algorithm-id": "L-probe000",
+ "algorithm-language": "Python",
+ "algorithm-location": "/LeanCLI/main.py",
+ "algorithm-type-name": "Probe",
+ "parameters": {},
+ "data-folder": "/Lean/Data",
+ "results-destination-folder": "/Results",
+ "object-store-root": "/Storage",
+ "storage-limit-mb": "9999999",
+ "composer-dll-directory": ".",
+ "debugging": false,
+ "debugging-method": "LocalCmdline",
+ "job-user-id": "0",
+ "api-access-token": "",
+ "clickhouse-host": "@HOST@",
+ "clickhouse-http-port": 9,
+ "clickhouse-database": "none",
+ "clickhouse-user": "",
+ "clickhouse-password": "",
+ "alpaca-api-key": "PKPROBEONLY0000",
+ "alpaca-api-secret": "probe-not-a-secret",
+ "alpaca-paper-trading": true,
+ "alpaca-api-url": "http://@HOST@:18761",
+ "api-url": "http://@HOST@:18762/"
+}

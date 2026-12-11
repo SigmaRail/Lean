@@ -1,0 +1,126 @@
+#!/bin/bash
+#
+# Starts an engine image in live paper mode, as SigmaRail's paper runner configures it (config.json,
+# from sigmarail_lab/live/engine.py), against a stand-in for Alpaca (stub_alpaca.py). The keys are dummies.
+#
+# The engine runs on an internal Docker network, so no host off the machine is reachable, with the
+# stand-in in a container beside it. QuantConnect's host names point at the stand-in's trap ports and
+# LEAN's QuantConnect API address at its trap server (ADR 0100). Passes when the Alpaca brokerage logs
+# in, the algorithm initializes, and no request reached QuantConnect. Before the engine starts, the
+# script checks the network itself: a connection to QuantConnect lands in the trap and one to the
+# internet fails.
+#
+# Usage: sigmarail-brokerages/probe/run <image> [platform]
+set -euo pipefail
+
+image="$1"
+platform="${2:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+lean="$(cd "$here/../.." && pwd)"
+work="$(mktemp -d)"
+name="sigmarail-test-alpaca-probe-$$"
+stub="$name-stub"
+network="$name"
+labels=(--label org.sigmarail.purpose=test --label org.sigmarail.suite=alpaca)
+quantconnect_hosts=(www.quantconnect.com quantconnect.com api.quantconnect.com cdn.quantconnect.com)
+
+cleanup() {
+  local status=$?
+  docker rm -f "$name" "$stub" >/dev/null 2>&1 || true
+  docker network rm "$network" >/dev/null 2>&1 || true
+  exit "$status"
+}
+trap cleanup EXIT
+
+sed "s#@HOST@#$stub#g" "$here/config.json" > "$work/config.json"
+mkdir -p "$work/results" "$work/storage" "$work/log"
+docker network create --internal "${labels[@]}" "$network" >/dev/null
+docker run -d --name "$stub" "${labels[@]}" ${platform:+--platform "$platform"} --network "$network" \
+  -v "$here:/probe:ro" -v "$work/log:/log" --entrypoint python3 \
+  "$image" /probe/stub_alpaca.py 18761 18762 /log/requests.log 80 443 >/dev/null
+for _ in $(seq 1 20); do
+  grep -q '^ready' "$work/log/requests.log" 2>/dev/null && break
+  sleep 0.5
+done
+trap_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$stub")"
+hosts=()
+for host in "${quantconnect_hosts[@]}"; do
+  hosts+=(--add-host "$host:$trap_ip")
+done
+
+# The network itself: QuantConnect's host lands in the trap, the internet is unreachable.
+docker run --rm "${labels[@]}" ${platform:+--platform "$platform"} --network "$network" "${hosts[@]}" --entrypoint python3 \
+  "$image" -c '
+import socket
+socket.create_connection(("www.quantconnect.com", 443), timeout=5).close()
+try:
+    socket.create_connection(("1.1.1.1", 443), timeout=5).close()
+    raise SystemExit("the internet is reachable")
+except OSError:
+    pass
+' || { echo "FAIL: the probe network does not trap QuantConnect or does not cut off the internet" >&2; exit 1; }
+sleep 1
+own=$(grep -c '^quantconnect' "$work/log/requests.log" || true)
+if [ "$own" != 1 ]; then
+  echo "FAIL: the trap did not see the network check's connection to QuantConnect" >&2
+  exit 1
+fi
+echo "ok: on the probe network QuantConnect's host lands in the trap and the internet is unreachable"
+cp "$work/log/requests.log" "$work/log/requests.log.before-engine"
+
+docker run -d --name "$name" "${labels[@]}" \
+  ${platform:+--platform "$platform"} --network "$network" "${hosts[@]}" \
+  -e PYTHONPATH=/LeanCLI \
+  -v "$here:/LeanCLI:ro" -v "$work/results:/Results" -v "$work/storage:/Storage" \
+  -v "$lean/Data:/Lean/Data:ro" -v "$work/config.json:/Lean/Launcher/config.json:ro" \
+  "$image" --config /Lean/Launcher/config.json >/dev/null
+
+initialized=0
+for _ in $(seq 1 150); do
+  if docker logs "$name" 2>&1 | grep -q 'probe: initialized'; then
+    initialized=1
+    break
+  fi
+  [ "$(docker inspect -f '{{.State.Running}}' "$name")" = "true" ] || break
+  sleep 2
+done
+docker logs "$name" > "$work/engine.log" 2>&1 || true
+# what the engine sent: the log after the network check's line
+tail -n +"$(( $(wc -l < "$work/log/requests.log.before-engine") + 1 ))" "$work/log/requests.log" > "$work/requests.log"
+
+failed=0
+check() {
+  if ! grep -q "$2" "$3"; then
+    echo "FAIL: $1" >&2
+    failed=1
+  else
+    echo "ok: $1"
+  fi
+}
+check "the engine created the Alpaca brokerage" "creating brokerage 'AlpacaBrokerage'" "$work/engine.log"
+check "the order stream authorized" 'order stream authorized' "$work/engine.log"
+check "the cash came from the stand-in" 'Setting USD cash to 100000' "$work/engine.log"
+check "the stand-in served the account" '^alpaca GET /v2/account' "$work/requests.log"
+check "the stand-in served the open orders" '^alpaca GET /v2/orders' "$work/requests.log"
+check "the trade stream authenticated" '^alpaca socket /stream authenticate' "$work/requests.log"
+if [ "$initialized" != 1 ]; then
+  echo "FAIL: the algorithm did not initialize" >&2
+  failed=1
+else
+  echo "ok: the algorithm initialized"
+fi
+if grep -q '^quantconnect' "$work/requests.log"; then
+  echo "FAIL: the engine reached for QuantConnect:" >&2
+  grep '^quantconnect' "$work/requests.log" >&2
+  failed=1
+else
+  echo "ok: nothing reached QuantConnect's API address or hosts"
+fi
+
+if [ "$failed" != 0 ]; then
+  echo "--- engine log (last 60 lines)" >&2
+  tail -60 "$work/engine.log" >&2
+  echo "--- stand-in requests" >&2
+  cat "$work/requests.log" >&2
+  exit 1
+fi
