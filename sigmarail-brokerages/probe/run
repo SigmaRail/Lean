@@ -4,8 +4,8 @@
 # from sigmarail_lab/live/engine.py), against a stand-in for Alpaca (stub_alpaca.py). The keys are dummies.
 #
 # The engine runs on an internal Docker network, so no host off the machine is reachable, with the
-# stand-in in a container beside it. QuantConnect's host names point at the stand-in's trap ports and
-# LEAN's QuantConnect API address at its trap server (ADR 0100). Passes when the Alpaca brokerage logs
+# stand-in in a container beside it, reached by its IP address. QuantConnect's host names point at the
+# stand-in's trap ports and LEAN's QuantConnect API address at its trap server (ADR 0100). Passes when the Alpaca brokerage logs
 # in, the algorithm initializes, and no request reached QuantConnect. Before the engine starts, the
 # script checks the network itself: a connection to QuantConnect lands in the trap and one to the
 # internet fails.
@@ -32,7 +32,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sed "s#@HOST@#$stub#g" "$here/config.json" > "$work/config.json"
 mkdir -p "$work/results" "$work/storage" "$work/log"
 docker network create --internal "${labels[@]}" "$network" >/dev/null
 docker run -d --name "$stub" "${labels[@]}" ${platform:+--platform "$platform"} --network "$network" \
@@ -43,6 +42,8 @@ for _ in $(seq 1 20); do
   sleep 0.5
 done
 trap_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$stub")"
+# The engine reaches the stand-in by its IP address: the brokerage's alpaca-api-url takes no host name (#916).
+sed "s#@HOST@#$trap_ip#g" "$here/config.json" > "$work/config.json"
 hosts=()
 for host in "${quantconnect_hosts[@]}"; do
   hosts+=(--add-host "$host:$trap_ip")
