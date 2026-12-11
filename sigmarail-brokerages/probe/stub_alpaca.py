@@ -1,9 +1,11 @@
-"""A stand-in for Alpaca's paper API (REST and the trade stream's auth) and a trap port for QuantConnect, for probe/run.
+"""A stand-in for Alpaca's paper API (REST and the trade stream's auth) and traps for QuantConnect, for probe/run.
 
-Usage: python3 stub_alpaca.py <alpaca-port> <quantconnect-port> <log-file>
-Every request is appended to the log as one line: "<server> <method> <path>".
+Usage: python3 stub_alpaca.py <alpaca-port> <quantconnect-port> <log-file> [<trap-port> ...]
+Every request is appended to the log as one line: "<server> <method> <path>". The quantconnect port answers
+LEAN's API address; each trap port takes any connection, as QuantConnect's hosts would on 80 and 443 (probe/run
+points their names here), logs "quantconnect connect <port> <peer>" and closes it.
 """
-import base64, hashlib, json, socket, struct, sys, threading, uuid
+import base64, hashlib, json, socket, socketserver, struct, sys, threading, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 LOG = open(sys.argv[3], "a", buffering=1)
@@ -113,8 +115,16 @@ class QuantConnect(Alpaca):
     server_name = "quantconnect"
 
 
+class Trap(socketserver.BaseRequestHandler):
+    def handle(self):
+        LOG.write(f"quantconnect connect {self.server.server_address[1]} {self.client_address[0]}\n")
+
+
 for port, handler in ((int(sys.argv[1]), Alpaca), (int(sys.argv[2]), QuantConnect)):
     server = ThreadingHTTPServer(("0.0.0.0", port), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+for port in sys.argv[4:]:
+    server = socketserver.ThreadingTCPServer(("0.0.0.0", int(port)), Trap)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 LOG.write("ready\n")
 threading.Event().wait()
