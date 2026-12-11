@@ -1,0 +1,58 @@
+#!/bin/bash
+#
+# Builds SigmaRail's Alpaca brokerage (sigmarail-brokerages/alpaca.env) against this LEAN checkout and adds its
+# DLLs to Launcher/bin/Release, where the Dockerfile copies the engine from. Run it after the LEAN
+# Release build and before the Docker build.
+#
+# The brokerage's project finds LEAN at ../../Lean, so it must be checked out beside this checkout,
+# as ../Lean.Brokerages.Alpaca, and this checkout's folder must be named Lean. With --clone the script
+# clones it there when it is missing (local builds); CI checks it out with actions/checkout.
+#
+# Only files the launcher does not already have are copied, so the engine's own DLLs are never replaced.
+set -euo pipefail
+
+lean="$(cd "$(dirname "$0")/.." && pwd)"
+brokerage="$(dirname "$lean")/Lean.Brokerages.Alpaca"
+# shellcheck source=alpaca.env
+source "$lean/sigmarail-brokerages/alpaca.env"
+
+if [ "$(basename "$lean")" != "Lean" ]; then
+  echo "The LEAN checkout must be a folder named Lean (the brokerage builds against ../../Lean): $lean" >&2
+  exit 1
+fi
+
+if [ ! -d "$brokerage/.git" ]; then
+  if [ "${1:-}" != "--clone" ]; then
+    echo "No Alpaca brokerage checkout at $brokerage; check it out at $ALPACA_COMMIT or pass --clone" >&2
+    exit 1
+  fi
+  git clone --quiet --no-checkout "https://github.com/$ALPACA_REPOSITORY.git" "$brokerage"
+fi
+if [ "$(git -C "$brokerage" rev-parse HEAD 2>/dev/null)" != "$ALPACA_COMMIT" ]; then
+  if [ "${1:-}" != "--clone" ]; then
+    echo "The Alpaca brokerage checkout is not at the pinned commit $ALPACA_COMMIT" >&2
+    exit 1
+  fi
+  git -C "$brokerage" fetch --quiet origin "$ALPACA_COMMIT"
+  git -C "$brokerage" checkout --quiet --detach "$ALPACA_COMMIT"
+fi
+
+dotnet build -c Release /v:quiet /p:WarningLevel=1 "$brokerage/QuantConnect.AlpacaBrokerage/QuantConnect.AlpacaBrokerage.csproj"
+
+output="$brokerage/QuantConnect.AlpacaBrokerage/bin/Release"
+launcher="$lean/Launcher/bin/Release"
+added=0
+for file in "$output"/*; do
+  name="$(basename "$file")"
+  if [ -f "$file" ] && [ ! -e "$launcher/$name" ]; then
+    cp "$file" "$launcher/$name"
+    echo "added $name"
+    added=$((added + 1))
+  fi
+done
+
+if [ ! -f "$launcher/QuantConnect.Brokerages.Alpaca.dll" ] || [ ! -f "$launcher/Alpaca.Markets.dll" ]; then
+  echo "The Alpaca brokerage DLLs are not in $launcher" >&2
+  exit 1
+fi
+echo "Alpaca brokerage $ALPACA_COMMIT: $added files added to $launcher"

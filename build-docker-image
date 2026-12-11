@@ -15,6 +15,9 @@ dotnet clean -c Release
 # Build LEAN in Release mode
 echo "Building LEAN solution..."
 dotnet build -c Release
+echo "Adding the Alpaca brokerage..."
+sigmarail-brokerages/add-alpaca --clone
+source sigmarail-brokerages/alpaca.env
 
 echo "✅ LEAN build complete"
 
@@ -30,6 +33,7 @@ docker buildx build \
   -f DockerfileSlim \
   --platform linux/amd64,linux/arm64 \
   --build-arg LEAN_VERSION=${GIT_HASH} \
+  --build-arg ALPACA_COMMIT=${ALPACA_COMMIT} \
   -t ghcr.io/sigmarail/lean/lean-clickhouse:latest \
   -t ghcr.io/sigmarail/lean/lean-clickhouse:${GIT_HASH} \
   --push \
