@@ -99,7 +99,8 @@ jobs:
       - name: Check the Alpaca brokerage is in the image
         run: |
           docker run --rm --platform "${{ matrix.platform }}" --entrypoint sh lean-slim:check -c \
-            'test -f QuantConnect.Brokerages.Alpaca.dll && test -f Alpaca.Markets.dll && echo "alpaca dlls ok"'
+            'test -f QuantConnect.Brokerages.Alpaca.dll && test -f Alpaca.Markets.dll && echo "alpaca dlls ok" &&
+             grep -q "Apache License" QuantConnect.Brokerages.Alpaca.LICENSE && test -f QuantConnect.Brokerages.Alpaca.SIGMARAIL.md && echo "alpaca license ok"'
           label="$(docker image inspect lean-slim:check --format '{{ index .Config.Labels "org.sigmarail.alpaca_commit" }}')"
           test "$label" = "$ALPACA_COMMIT" && echo "alpaca label ok: $label"
 

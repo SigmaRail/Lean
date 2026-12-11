@@ -8,7 +8,12 @@
 # as ../Lean.Brokerages.Alpaca, and this checkout's folder must be named Lean. With --clone the script
 # clones it there when it is missing (local builds); CI checks it out with actions/checkout.
 #
-# Only files the launcher does not already have are copied, so the engine's own DLLs are never replaced.
+# The brokerage's own files are its assembly, its packages and prebuilt references that LEAN's launcher
+# does not use, and their .pdb, .xml and .deps.json; they are read from the brokerage's .deps.json. Each run
+# replaces them, so a pin move never leaves an older brokerage in the image, and removes those an earlier
+# run added that this commit no longer has (QuantConnect.Brokerages.Alpaca.files lists them). LEAN's own
+# files are never replaced: a brokerage file that LEAN's launcher also loads stops the script. The
+# brokerage's LICENSE and SIGMARAIL.md go beside its DLL (Apache 2.0, section 4).
 set -euo pipefail
 
 lean="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,22 +42,60 @@ if [ "$(git -C "$brokerage" rev-parse HEAD 2>/dev/null)" != "$ALPACA_COMMIT" ]; 
   git -C "$brokerage" checkout --quiet --detach "$ALPACA_COMMIT"
 fi
 
+output="$brokerage/QuantConnect.AlpacaBrokerage/bin/Release"
+# a fresh output: no file an earlier commit built stays in it
+rm -rf "${output:?}"
 dotnet build -c Release /v:quiet /p:WarningLevel=1 "$brokerage/QuantConnect.AlpacaBrokerage/QuantConnect.AlpacaBrokerage.csproj"
 
-output="$brokerage/QuantConnect.AlpacaBrokerage/bin/Release"
 launcher="$lean/Launcher/bin/Release"
-added=0
-for file in "$output"/*; do
-  name="$(basename "$file")"
-  if [ -f "$file" ] && [ ! -e "$launcher/$name" ]; then
-    cp "$file" "$launcher/$name"
-    echo "added $name"
-    added=$((added + 1))
+manifest="$launcher/QuantConnect.Brokerages.Alpaca.files"
+own="$(python3 - "$output/QuantConnect.Brokerages.Alpaca.deps.json" "$launcher/QuantConnect.Lean.Launcher.deps.json" <<'PY'
+import json, os, sys
+
+def runtime(deps, keep):
+    out = set()
+    for target in deps["targets"].values():
+        for key, library in target.items():
+            if keep(key.split("/")[0], deps["libraries"][key]["type"]):
+                out.update(os.path.basename(path) for path in library.get("runtime") or {})
+    return out
+
+brokerage, launcher = (json.load(open(path)) for path in sys.argv[1:3])
+lean_libraries = {key.split("/")[0] for key in launcher["libraries"]}
+lean_files = runtime(launcher, lambda name, kind: True)
+own = runtime(brokerage, lambda name, kind: name == "QuantConnect.Brokerages.Alpaca"
+              or (kind != "project" and name not in lean_libraries))
+clash = sorted(own & lean_files)
+if clash:
+    sys.exit("The brokerage would replace files of LEAN's launcher: " + ", ".join(clash))
+output = os.path.dirname(sys.argv[1])
+for dll in sorted(own):
+    stem = dll[:-len(".dll")]
+    for name in (dll, stem + ".pdb", stem + ".xml", stem + ".deps.json"):
+        if os.path.isfile(os.path.join(output, name)):
+            print(name)
+PY
+)"
+
+previous=""
+[ -f "$manifest" ] && previous="$(cat "$manifest")"
+for name in $own; do
+  cp "$output/$name" "$launcher/$name"
+done
+# the license, and what SigmaRail changed (Apache 2.0, section 4)
+cp "$brokerage/LICENSE" "$launcher/QuantConnect.Brokerages.Alpaca.LICENSE"
+cp "$brokerage/SIGMARAIL.md" "$launcher/QuantConnect.Brokerages.Alpaca.SIGMARAIL.md"
+own="$(printf '%s\n' $own QuantConnect.Brokerages.Alpaca.LICENSE QuantConnect.Brokerages.Alpaca.SIGMARAIL.md)"
+for name in $previous; do
+  if ! printf '%s\n' "$own" | grep -qxF "$name"; then
+    rm -f "${launcher:?}/${name:?}"
+    echo "removed $name, which this commit no longer has"
   fi
 done
+printf '%s\n' "$own" > "$manifest"
 
 if [ ! -f "$launcher/QuantConnect.Brokerages.Alpaca.dll" ] || [ ! -f "$launcher/Alpaca.Markets.dll" ]; then
   echo "The Alpaca brokerage DLLs are not in $launcher" >&2
   exit 1
 fi
-echo "Alpaca brokerage $ALPACA_COMMIT: $added files added to $launcher"
+echo "Alpaca brokerage $ALPACA_COMMIT: $(wc -l < "$manifest" | tr -d ' ') files in $launcher (listed in $(basename "$manifest"))"
