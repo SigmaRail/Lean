@@ -120,6 +120,22 @@ namespace QuantConnect.Tests.Engine.DataFeeds
         }
 
         [Test]
+        public void ReadsTheLatestCopyOfEachActionOnce()
+        {
+            // The table keeps a revised row beside its first copy until ClickHouse merges them
+            // (SPY 2026-06-18: 1.90352, later 1.9035199999999999). FINAL drops the first copy; the
+            // grouping still collapses the copies that differ only in contra ticker.
+            var sql = string.Join(" ", ClickHouseCorporateActions.ActionsSql(new[] { "SPY" }, new DateTime(2024, 12, 2))
+                .Split((char[])null, StringSplitOptions.RemoveEmptyEntries));
+
+            Assert.AreEqual(
+                "SELECT ticker, toString(date), action, toString(value) FROM actions FINAL " +
+                "WHERE ticker IN ('SPY') AND action IN ('split', 'dividend') AND value IS NOT NULL AND value > 0 " +
+                "AND date > toDate('2024-12-02') GROUP BY ticker, date, action, value " +
+                "ORDER BY ticker ASC, date ASC FORMAT TabSeparated", sql);
+        }
+
+        [Test]
         public void ParsesLeanDailyCloses()
         {
             var closes = ClickHouseCorporateActions.ParseLeanDailyCloses("20241202 00:00,1000000,1010000,990000,1005000,1000\n");
