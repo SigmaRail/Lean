@@ -58,8 +58,10 @@ namespace QuantConnect.Lean.Engine.DataFeeds
 
         /// <summary>
         /// SQL that returns <c>ticker, date, action, value</c> for splits and cash dividends
-        /// after <paramref name="after"/>, one row per distinct event. Sharadar repeats some
-        /// rows with an empty and an <c>N/A</c> contra ticker; grouping by value collapses them.
+        /// after <paramref name="after"/>, one row per distinct event. Sharadar revises some
+        /// values, and the table keeps the earlier copy until it merges: FINAL reads the latest
+        /// only, so a payment is not added twice. Sharadar also repeats some rows with an empty
+        /// and an <c>N/A</c> contra ticker; grouping by value collapses them.
         /// No upper date bound: a dividend's raw amount needs every later split.
         /// </summary>
         public static string ActionsSql(IEnumerable<string> tickers, DateTime after)
@@ -67,7 +69,7 @@ namespace QuantConnect.Lean.Engine.DataFeeds
             var filter = string.Join("','", tickers);
             return $@"
                 SELECT ticker, toString(date), action, toString(value)
-                FROM actions
+                FROM actions FINAL
                 WHERE ticker IN ('{filter}')
                   AND action IN ('{Split}', '{Dividend}')
                   AND value IS NOT NULL AND value > 0
